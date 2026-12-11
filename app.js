@@ -1,4 +1,4 @@
-/* CBC Audio Cues — Android/iPad PWA test build v0.7.1.
+/* CBC Audio Cues — Android/iPad PWA test build v0.7.2.
  * All audio is stored locally in IndexedDB. Playlists store only references.
  * No automatic next-track code exists: the 'ended' event simply stops playback.
  */
@@ -13,6 +13,11 @@ const state = {
   theme: 'light', playbackBehavior: 'instant',
   nameHandler: null, busy: false
 };
+let audioContext;
+let songGain;
+let fadeGain;
+let fadeTimer;
+const effects = new Set();
 let toastTimeout;
 let draggedCueId = null;
 let isScrubbing = false;
@@ -26,7 +31,8 @@ function tidyName(filename) {
 }
 function ensureCues(p) { if (!Array.isArray(p.cues)) p.cues = Array.isArray(p.tracks) ? p.tracks : []; return p; }
 function currentAudioFileId() { return state.selectedCue?.fileId; }
-function isAudioActive() { return state.playback === 'playing' || state.playback === 'paused'; }
+function isSongActive() { return state.playback === 'playing' || state.playback === 'paused'; }
+function isAudioActive() { return isSongActive() || effects.size > 0; }
 async function requestWakeLock() {
   if (state.playback !== 'playing' || document.hidden || wakeLock || !navigator.wakeLock?.request) return;
   try { const lock = await navigator.wakeLock.request('screen');
@@ -136,11 +142,12 @@ function playFromControls() {
   const playlist=state.playlists.find(p=>p.id===target.playlistId);
   const cue=playlist?.cues.find(c=>c.id===target.id);
   if(!cue){toast('Selected track is no longer available. Select another song.');state.armedCue=null;render();return;}
+  if(fileById(cue.fileId)?.soundEffect===true) return playEffect(cue);
   if(sameCue(target,state.selectedCue)) {
     if(state.playback==='playing')return;
     return resume();
   }
-  if(isAudioActive()) {
+  if(isSongActive()) {
     modal('Change Audio Track?',`"${state.selectedCue.label}" is currently ${state.playback}.\n\nStop it and start "${cue.label}"?\n\nCancel keeps the current track playing without interruption.`, 'Continue',()=>startCue(cue,playlist.id));
   } else startCue(cue,playlist.id);
 }
@@ -201,14 +208,14 @@ function cueCard(cue,index) {
   const completed=state.played.has(cue.id);
   const missing=!file?.blob;
   const className=['cue-card',state.editMode?'editing':'',isPlaying?'playing':'',isPaused?'paused':'',isSelected?'selected':'',completed?'completed':'',missing?'missing':''].filter(Boolean).join(' ');
-  const label=missing?'FILE MISSING':isPlaying?'PLAYING':isPaused?'PAUSED':isSelected?'SELECTED':completed?'PLAYED':'READY';
+  const label=missing?'FILE MISSING':file?.soundEffect===true?'SOUND EFFECT':isPlaying?'PLAYING':isPaused?'PAUSED':isSelected?'SELECTED':completed?'PLAYED':'READY';
   const statusIcon=missing?'!':state.editMode?'♫':isPlaying?'♫':isPaused?'Ⅱ':isSelected?'●':completed?'✓':'▶';
   const number=String(index+1).padStart(2,'0');
   const duration=file?.duration?seconds(file.duration):missing?'Missing':'--:--';
   const filename=state.editMode?`<div class="cue-filename" title="${escapeHtml(file?.name||'Audio file unavailable')}">Source: ${escapeHtml(file?.name||'Audio file unavailable')}</div>`:'';
   const note=cue.note?.trim()?`<div class="cue-note">${escapeHtml(cue.note.trim())}</div>`:'';
   const edits=state.editMode?`<div class="edit-controls"><button type="button" class="drag-handle" data-drag-handle data-cue-id="${escapeHtml(cue.id)}" aria-label="Press and hold to drag ${escapeHtml(cue.label)} to another position" title="Hold and drag to reorder">⠿ <span>Drag</span></button><button type="button" class="mini-button" data-action="move-up" data-cue-id="${escapeHtml(cue.id)}" aria-label="Move ${escapeHtml(cue.label)} up" ${index===0?'disabled':''}>↑</button><button type="button" class="mini-button" data-action="move-down" data-cue-id="${escapeHtml(cue.id)}" aria-label="Move ${escapeHtml(cue.label)} down" ${index===allCues(selectedPlaylist()).length-1?'disabled':''}>↓</button><button type="button" class="mini-button" data-action="rename-cue" data-cue-id="${escapeHtml(cue.id)}">Edit</button><button type="button" class="mini-button remove" data-action="remove-cue" data-cue-id="${escapeHtml(cue.id)}">Remove</button></div>`:'';
-  const attrs=state.editMode?'draggable="true"':`role="button" tabindex="0" aria-label="${state.playbackBehavior==='select'?'Select':'Play'} ${escapeHtml(cue.label)}" aria-pressed="${isSelected || isPlaying || isPaused}"`;
+  const attrs=state.editMode?'draggable="true"':`role="button" tabindex="0" aria-label="${state.playbackBehavior==='select' && file?.soundEffect!==true?'Select':'Play'} ${escapeHtml(cue.label)}" aria-pressed="${isSelected || isPlaying || isPaused}"`;
   const content=`<div class="cue-copy"><div class="cue-title">${escapeHtml(cue.label)}</div>${filename}${note}</div>`;
   if(effectiveLayout()==='list') {
     return `<article class="${className}" data-cue-id="${escapeHtml(cue.id)}" ${attrs}><span class="cue-order-list" aria-label="Track ${index+1}">${number}</span><span class="cue-icon" aria-hidden="true">${statusIcon}</span>${content}<div class="cue-trailing"><span class="cue-duration">${duration}</span><span class="cue-state">${label}</span></div>${edits}</article>`;
@@ -225,15 +232,16 @@ function updatePlayerUI() {
   $('player-title').textContent=queued ? target.label : (selected?.label || 'Nothing selected');
   if(queued){
     $('player-status').textContent='SELECTED · READY TO PLAY';
-    secondary.textContent=isAudioActive() ? `Currently ${status}: ${selected.label} — audio continues until you press Play and confirm.` : 'Press Play to start the selected track.';
+    secondary.textContent=isSongActive() ? `Currently ${fadeTimer ? 'fading out' : status}: ${selected.label} — audio continues until you press Play and confirm.` : 'Press Play to start the selected track.';
     secondary.hidden=false;
   } else {
-    $('player-status').textContent=({playing:'PLAYING',paused:'PAUSED',stopped:'STOPPED',ended:'FINISHED',error:'ERROR',idle:'READY'})[status] || 'READY';
+    $('player-status').textContent=fadeTimer ? 'FADING OUT' : ({playing:'PLAYING',paused:'PAUSED',stopped:'STOPPED',ended:'FINISHED',error:'ERROR',idle:'READY'})[status] || 'READY';
     secondary.hidden=true;secondary.textContent='';
   }
   $('play-button').disabled=!target || (status==='playing' && !queued);
   $('pause-button').disabled=!selected || status!=='playing';
-  $('stop-button').disabled=!selected || (status!=='playing' && status!=='paused' && status!=='ended');
+  $('fade-button').disabled = status!=='playing' || Boolean(fadeTimer);
+  $('stop-button').disabled=effects.size===0 && (!selected || (status!=='playing' && status!=='paused' && status!=='ended'));
   const slider = $('seek-slider');
   const duration = audio.duration;
   const canSeek = Boolean(selected) && Number.isFinite(duration) && duration > 0;
@@ -256,16 +264,22 @@ function modal(title,message,confirmLabel,onConfirm) {
   $('confirm-dialog').showModal();
   $('dialog-cancel').focus();
 }
-function nameDialog(title,initialValue,label,handler,note=null) {
+function nameDialog(title,initialValue,label,handler,note=null,file=null) {
   state.nameHandler = handler;
   $('name-dialog-title').textContent = title;
   $('name-label').textContent = label;
   $('name-input').value = initialValue || '';
   $('note-field').hidden = note === null;
   $('note-input').value = note === null ? '' : note;
+  $('audio-settings').hidden = !file;
+  $('gain-input').disabled = !file;
+  $('effect-input').disabled = !file;
+  $('gain-input').value = trackGain(file);
+  $('effect-input').checked = file?.soundEffect === true;
   $('name-dialog').showModal();
   $('name-input').focus(); $('name-input').select();
 }
+
 // An explicit diagnostic for pre-service setup. A cached shell is necessary but
 // not proof that audio survives device storage cleanup; Check Files and Airplane
 // Mode tests remain essential before any live service.
@@ -281,7 +295,7 @@ async function checkOfflineSetup() {
   }
   try {
     const registration = await navigator.serviceWorker.getRegistration('./');
-    const cache = await caches.open('cbc-audio-cues-shell-v7');
+    const cache = await caches.open('cbc-audio-cues-shell-v7-2');
     const files = ['./index.html','./style.css','./app.js','./manifest.webmanifest',
       './icons/icon-192.png','./icons/icon-512.png'];
     const missing = [];
@@ -349,9 +363,89 @@ async function importAudio(files,playlistId) {
     alert('Could not save all audio files to local storage. The iPad may be low on available space.\n\n'+error.message);
   }
 }
+function trackGain(file) {
+  return Number.isFinite(file?.gainDb) ? Math.max(-24, Math.min(12, file.gainDb)) : 0;
+}
+function gainMultiplier(file) {
+  return 10 ** (trackGain(file) / 20);
+}
+function getAudioContext() {
+  if (!audioContext) audioContext = new AudioContext();
+  return audioContext;
+}
+function prepareSongAudio() {
+  if (!songGain) {
+    const context = getAudioContext();
+    songGain = context.createGain();
+    fadeGain = context.createGain();
+    context.createMediaElementSource(audio).connect(songGain).connect(fadeGain).connect(context.destination);
+  }
+  songGain.gain.cancelScheduledValues(audioContext.currentTime);
+  songGain.gain.setValueAtTime(gainMultiplier(fileById(currentAudioFileId())),audioContext.currentTime);
+  return audioContext.resume();
+}
+function clearFade() {
+  clearTimeout(fadeTimer);
+  fadeTimer = undefined;
+  if (fadeGain) {
+    fadeGain.gain.cancelScheduledValues(audioContext.currentTime);
+    fadeGain.gain.setValueAtTime(1, audioContext.currentTime);
+  }
+}
+function fadeOut() {
+  if (state.playback !== 'playing' || fadeTimer || !fadeGain) return;
+  const current = state.selectedCue;
+  const beginFade = () => {
+    if (state.selectedCue !== current || state.playback !== 'playing' || fadeTimer) return;
+    const duration = 3;
+    const now = audioContext.currentTime;
+    fadeGain.gain.setValueAtTime(1, now);
+    fadeGain.gain.linearRampToValueAtTime(0, now + duration);
+    fadeTimer = setTimeout(() => {
+      state.played.add(current.id);
+      stopAudio();
+      render();
+    }, duration * 1000);
+    updatePlayerUI();
+  };
+  if (state.playbackBehavior === 'select') {
+    modal('Fade Out?', `Fade out "${current.label}" over 3 seconds?`, 'Fade Out', beginFade);
+  } else beginFade();
+}
+function stopEffect(effect) {
+  if (!effects.delete(effect)) return;
+  effect.player.pause();
+  effect.source.disconnect();
+  effect.gain.disconnect();
+  effect.player.removeAttribute('src');
+  effect.player.load();
+  updatePlayerUI();
+}
+function playEffect(cue) {
+  const url = state.urls.get(cue.fileId);
+  if (!url) { toast(`Audio file unavailable: "${cue.label}".`); return; }
+  const context = getAudioContext();
+  const player = new Audio(url);
+  const source = context.createMediaElementSource(player);
+  const gain = context.createGain();
+  gain.gain.value = gainMultiplier(fileById(cue.fileId));
+  source.connect(gain).connect(context.destination);
+  const effect = {player, source, gain};
+  const failed = () => {
+    if (!effects.has(effect)) return;
+    stopEffect(effect);
+    toast(`Could not play "${cue.label}".`);
+  };
+  effects.add(effect);
+  player.addEventListener('ended', () => stopEffect(effect), {once:true});
+  player.addEventListener('error', failed, {once:true});
+  updatePlayerUI();
+  Promise.all([context.resume(), player.play()]).catch(failed);
+}
 function stopAudio(clearSelection=false) {
   isScrubbing = false;
   audio.pause();
+  clearFade();
   releaseWakeLock();
   try { audio.currentTime = 0; } catch (_) { /* No loaded audio yet. */ }
   state.playback = 'stopped';
@@ -366,6 +460,7 @@ function startCue(cue,playlistId) {
     return;
   }
   audio.pause();
+  clearFade();
   releaseWakeLock();
   isScrubbing = false;
   state.selectedCue = {...cue,playlistId};
@@ -374,18 +469,29 @@ function startCue(cue,playlistId) {
   audio.load();
   state.playback = 'playing';
   render();
-  // play() is intentionally invoked in the actual tap/confirm event handler.
-  const attempt = audio.play();
-  if (attempt?.then) attempt.then(requestWakeLock);
-  if (attempt?.catch) attempt.catch(error => {
-    releaseWakeLock(); state.playback='error'; render();
-    alert(`Could not play "${cue.label}".\n\n${error.message}\n\nCheck that the audio format is supported and the device's audio output is connected.`);
-  });
+  playSong();
+}
+async function playSong() {
+  const selected = state.selectedCue;
+  try {
+    // Invoke both playback APIs in the original user gesture.
+    await Promise.all([prepareSongAudio(), audio.play()]);
+    if (state.selectedCue === selected && state.playback === 'playing') requestWakeLock();
+  } catch (error) {
+    if (state.selectedCue !== selected || state.playback !== 'playing' || error.name === 'AbortError') return;
+    audio.pause();
+    clearFade();
+    releaseWakeLock();
+    state.playback = 'error';
+    render();
+    toast(`Could not play "${selected.label}": ${error.message}`);
+  }
 }
 function tapCue(cueId) {
   if (state.editMode) return;
   const playlist = selectedPlaylist(), cue = currentCueFromPlaylist(cueId);
   if (!playlist || !cue) return;
+  if (fileById(cue.fileId)?.soundEffect===true) {playEffect(cue);return;}
   if (state.playbackBehavior==='select') {selectCueOnly(cue,playlist.id);return;}
   if (state.selectedCue?.id === cue.id && state.selectedCue?.playlistId === playlist.id) {
     if (state.playback === 'playing') return;
@@ -405,11 +511,9 @@ function resume() {
     try { audio.currentTime = 0; } catch (_) {}
   }
   state.playback='playing'; render();
-  const attempt = audio.play();
-  if (attempt?.then) attempt.then(requestWakeLock);
-  if (attempt?.catch) attempt.catch(error => {releaseWakeLock();state.playback='error';render();alert(`Could not start audio: ${error.message}`);});
+  playSong();
 }
-function pause() { if (state.playback === 'playing') { audio.pause(); releaseWakeLock(); state.playback = 'paused'; render(); } }
+function pause() { if (state.playback === 'playing') { audio.pause(); clearFade(); releaseWakeLock(); state.playback = 'paused'; render(); } }
 async function moveCue(cueId,direction) {
   const p=selectedPlaylist(); if (!p) return;
   const index=p.cues.findIndex(c=>c.id===cueId),next=index+direction;
@@ -503,7 +607,8 @@ async function exportBackup() {
     for(const file of state.files) {
       if(!(file.blob instanceof Blob))throw new Error(`Audio is missing for "${file.name}". Backup cancelled; run Check Files first.`);
       manifest.files.push({id:file.id,name:file.name,type:file.type||'',size:file.blob.size,
-        addedAt:file.addedAt||Date.now(),lastModified:file.lastModified||0,duration:file.duration||0,offset});
+        addedAt:file.addedAt||Date.now(),lastModified:file.lastModified||0,duration:file.duration||0,
+        gainDb:trackGain(file),soundEffect:file.soundEffect===true,offset});
       offset+=file.blob.size;blobs.push(file.blob);
     }
     manifest.playlists=state.playlists.map(p=>({id:p.id,name:p.name,cues:allCues(p).map(c=>({...c}))}));
@@ -573,7 +678,8 @@ async function restoreBackup(archive,manifest,dataStart) {
       const blob=archive.slice(dataStart+entry.offset,dataStart+entry.offset+entry.size,entry.type||'application/octet-stream');
       const item={id:newId,name:entry.name.slice(0,300),type:entry.type||'',size:entry.size,blob,
         lastModified:entry.lastModified||0,addedAt:entry.addedAt||Date.now(),
-        duration:Number.isFinite(entry.duration)?entry.duration:0};
+        duration:Number.isFinite(entry.duration)?entry.duration:0,
+        gainDb:trackGain(entry),soundEffect:entry.soundEffect===true};
       await dbOperation('files','put',item);
       state.files.push(item);state.urls.set(newId,URL.createObjectURL(blob));
       remap.set(entry.id,newId);addedFiles++;
@@ -686,11 +792,21 @@ async function executeMainAction(action, target) {
       case 'move-down': return moveCue(cueId,1);
       case 'rename-cue': {
         const cue=currentCueFromPlaylist(cueId); if (!cue||!p) return;
-        return nameDialog('Edit Track',cue.label,'Display name',async (name,note)=>{
-          cue.label=name; cue.note=note; await savePlaylist(p);render();
-          if(state.selectedCue?.id===cue.id && state.selectedCue?.playlistId===p.id) {state.selectedCue.label=name;}
-          if(sameCue(state.armedCue,{id:cue.id,playlistId:p.id}))state.armedCue.label=name;updatePlayerUI();
-        },cue.note || '');
+        const file=fileById(cue.fileId);
+        return nameDialog('Edit Track',cue.label,'Display name',async (name,note,gainDb,soundEffect)=>{
+          if (file) {
+            const updated = {...file,gainDb,soundEffect};
+            await dbOperation('files','put',updated);
+            Object.assign(file,{gainDb,soundEffect});
+            if (songGain && currentAudioFileId()===file.id) {
+              songGain.gain.setTargetAtTime(gainMultiplier(file),audioContext.currentTime,0.015);
+            }
+          }
+          cue.label=name; cue.note=note; await savePlaylist(p);
+          if(state.selectedCue?.id===cue.id && state.selectedCue?.playlistId===p.id) state.selectedCue.label=name;
+          if(state.armedCue?.id===cue.id && state.armedCue?.playlistId===p.id) state.armedCue.label=name;
+          render();
+        },cue.note || '',file);
       }
       case 'remove-cue': {
         const cue=currentCueFromPlaylist(cueId); if(!p||!cue) return;
@@ -778,7 +894,12 @@ function setupEvents() {
   });
   $('play-button').addEventListener('click',playFromControls);
   $('pause-button').addEventListener('click',pause);
-  $('stop-button').addEventListener('click',()=>{stopAudio();render();});
+  $('fade-button').addEventListener('click',fadeOut);
+  $('stop-button').addEventListener('click',()=>{
+    for (const effect of effects) stopEffect(effect);
+    if (state.selectedCue) stopAudio();
+    render();
+  });
 
   const seekSlider = $('seek-slider');
   function validSeekDuration() {
@@ -827,6 +948,7 @@ function setupEvents() {
     updatePlayerUI();
   });
   audio.addEventListener('ended',()=>{
+    clearFade();
     releaseWakeLock();
     // Intentionally do NOT play or select any other track.
     if(state.selectedCue){state.played.add(state.selectedCue.id);state.playback='ended';}
@@ -834,6 +956,7 @@ function setupEvents() {
   });
   audio.addEventListener('error',()=>{
     if(!state.selectedCue||!audio.getAttribute('src'))return;
+    clearFade();
     releaseWakeLock();state.playback='error';render();toast('Audio playback error. Check the file format and try again.');
   });
   $('dialog-cancel').addEventListener('click',()=>$('confirm-dialog').close());
@@ -849,7 +972,7 @@ function setupEvents() {
   $('name-form').addEventListener('submit',e=>{
     e.preventDefault();const name=$('name-input').value.trim();if(!name)return;
     const action=state.nameHandler, note=$('note-field').hidden ? undefined : $('note-input').value.trim();$('name-dialog').close();
-    if(action){const result=action(name,note);if(result?.catch)result.catch(error=>{console.error(error);alert(error.message);});}
+    if(action){const result=action(name,note,trackGain({gainDb:$('gain-input').valueAsNumber}),$('effect-input').checked);if(result?.catch)result.catch(error=>{console.error(error);alert(error.message);});}
   });
   $('picker-close').addEventListener('click',()=>$('picker-dialog').close());
   $('check-close').addEventListener('click',()=>$('check-dialog').close());

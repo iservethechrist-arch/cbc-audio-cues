@@ -60,6 +60,7 @@
       <div class="transport-buttons">
         <button id="play-button" class="transport-button play-button" type="button" disabled aria-label="Play">▶ <span>Play</span></button>
         <button id="pause-button" class="transport-button pause-button" type="button" disabled aria-label="Pause">Ⅱ <span>Pause</span></button>
+        <button id="fade-button" class="transport-button" type="button" disabled>Fade Out</button>
         <button id="stop-button" class="transport-button stop-button" type="button" disabled aria-label="Stop">■ <span>Stop</span></button>
       </div>
     </section>
@@ -100,6 +101,12 @@
       <input type="text" id="name-input" maxlength="110" required autocomplete="off">
       <div id="note-field" hidden><label for="note-input">Cue notes (optional)</label>
         <textarea id="note-input" rows="3" maxlength="600" placeholder="e.g. Start when choir is seated"></textarea></div>
+      <div id="audio-settings" hidden>
+        <label for="gain-input">Gain (dB)</label>
+        <input id="gain-input" type="number" min="-24" max="12" step="0.5" value="0" disabled>
+        <label class="effect-setting"><input id="effect-input" type="checkbox" disabled> Sound effect</label>
+        <p>Audio settings apply wherever this imported file is used.</p>
+      </div>
       <div class="dialog-actions"><button class="secondary-button" id="name-cancel" type="button">Cancel</button><button class="primary-button" type="submit">Save</button></div>
     </form>
   </dialog>
@@ -115,6 +122,6 @@
     <div id="check-results" class="check-results" aria-live="polite">Preparing check…</div>
     <div class="dialog-actions"><button class="primary-button" id="check-close" type="button">Close</button></div>
   </dialog>
-  <footer class="version-stamp">CBC Audio Cues · Prototype v0.7</footer>
+  <footer class="version-stamp">CBC Audio Cues · Prototype v0.7.2</footer>
 </body>
 </html>
