@@ -1,4 +1,4 @@
-/* CBC Audio Cues — Android/iPad PWA test build v0.7.2.
+/* CBC Audio Cues — Android/iPad PWA test build v0.7.3.
  * All audio is stored locally in IndexedDB. Playlists store only references.
  * No automatic next-track code exists: the 'ended' event simply stops playback.
  */
@@ -295,7 +295,7 @@ async function checkOfflineSetup() {
   }
   try {
     const registration = await navigator.serviceWorker.getRegistration('./');
-    const cache = await caches.open('cbc-audio-cues-shell-v7-2');
+    const cache = await caches.open('cbc-audio-cues-shell-v7-3');
     const files = ['./index.html','./style.css','./app.js','./manifest.webmanifest',
       './icons/icon-192.png','./icons/icon-512.png'];
     const missing = [];
@@ -972,7 +972,7 @@ function setupEvents() {
   $('name-form').addEventListener('submit',e=>{
     e.preventDefault();const name=$('name-input').value.trim();if(!name)return;
     const action=state.nameHandler, note=$('note-field').hidden ? undefined : $('note-input').value.trim();$('name-dialog').close();
-    if(action){const result=action(name,note,trackGain({gainDb:$('gain-input').valueAsNumber}),$('effect-input').checked);if(result?.catch)result.catch(error=>{console.error(error);alert(error.message);});}
+    if(action){const result=action(name,note,trackGain({gainDb:Number($('gain-input').value.replace(',', '.'))}),$('effect-input').checked);if(result?.catch)result.catch(error=>{console.error(error);alert(error.message);});}
   });
   $('picker-close').addEventListener('click',()=>$('picker-dialog').close());
   $('check-close').addEventListener('click',()=>$('check-dialog').close());

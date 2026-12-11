@@ -103,7 +103,7 @@
         <textarea id="note-input" rows="3" maxlength="600" placeholder="e.g. Start when choir is seated"></textarea></div>
       <div id="audio-settings" hidden>
         <label for="gain-input">Gain (dB)</label>
-        <input id="gain-input" type="number" min="-24" max="12" step="0.5" value="0" disabled>
+        <input id="gain-input" type="text" inputmode="text" pattern="(?:-|\+)?(?:[0-9]+(?:[.,][0-9]*)?|[.,][0-9]+)" title="Enter a gain from -24 to +12 dB" value="0" disabled>
         <label class="effect-setting"><input id="effect-input" type="checkbox" disabled> Sound effect</label>
         <p>Audio settings apply wherever this imported file is used.</p>
       </div>
@@ -122,6 +122,6 @@
     <div id="check-results" class="check-results" aria-live="polite">Preparing check…</div>
     <div class="dialog-actions"><button class="primary-button" id="check-close" type="button">Close</button></div>
   </dialog>
-  <footer class="version-stamp">CBC Audio Cues · Prototype v0.7.2</footer>
+  <footer class="version-stamp">CBC Audio Cues · Prototype v0.7.3</footer>
 </body>
 </html>
